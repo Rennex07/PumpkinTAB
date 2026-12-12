@@ -110,6 +110,7 @@ use tracing::{debug, error, info, warn};
 use pumpkin_plugin_api::register_plugin;
 
 /// The shared bossbar.
+mod bedrock;
 pub mod bossbar;
 /// Command registration and the handlers behind it.
 pub mod commands;
@@ -301,7 +302,7 @@ fn ensure_scoreboard(snapshot: &state::Snapshot, server: &Server) {
             continue;
         }
         let Some(java) = player.as_java() else {
-            debug!("{name} is not a Java player; the sidebar is skipped for them");
+            debug!("{name} uses the separate Bedrock sidebar renderer");
             continue;
         };
         let made = if snapshot.owns_player(&name) {
@@ -486,11 +487,19 @@ impl Plugin for PumpkinTAB {
         Ok(())
     }
 
-    async fn on_unload(&self, _context: Context) -> Result<()> {
+    async fn on_unload(&self, context: Context) -> Result<()> {
         // Cancels the refresh and empties the bar. Deliberately does not message
         // PumpkinPIE: plugins unload in load order, so the provider's store is
         // already gone and messaging it traps the guest.
         let _update = state::UPDATE.lock().await;
+        for player in context.get_server().get_all_players() {
+            bedrock::clear(&player);
+        }
+        if let Some(boards) = state::take_scoreboards() {
+            for (_, board) in boards {
+                remove_sidebar(&board);
+            }
+        }
         state::unload().await;
         info!("{PLUGIN} unloaded");
         Ok(())

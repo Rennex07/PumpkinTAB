@@ -77,6 +77,7 @@ struct Row {
     slots: [usize; 3],
     /// Batcher index for the sidebar's right-hand text, if the sidebar is on.
     sidebar: Option<usize>,
+    title: usize,
     /// Batcher indices for this player's copy of the fixed lines: the text and
     /// the number format of each.
     lines: Vec<[usize; 2]>,
@@ -116,6 +117,7 @@ pub async fn refresh_all(server: &Server, snapshot: &Snapshot) {
         // The fixed lines, queued per player. This is what makes a line carrying
         // `%player%` or `%perm_prefix%` read back differently to each reader.
         let lines = line_slots(snapshot, &mut batcher, &view, &name);
+        let title = batcher.add(&name, local_line(&view, &snapshot.config.scoreboard.title));
 
         rows.push(Row {
             name,
@@ -123,6 +125,7 @@ pub async fn refresh_all(server: &Server, snapshot: &Snapshot) {
             group,
             slots,
             sidebar,
+            title,
             lines,
         });
     }
@@ -142,9 +145,13 @@ pub async fn refresh_all(server: &Server, snapshot: &Snapshot) {
     // second handle to fall back on.
     for (index, (player, row)) in players.into_iter().zip(rows).enumerate() {
         let right = row.sidebar.map(|slot| at(&resolved, slot));
-        push_lines(snapshot, &row, &resolved, total);
-        push_sideboard(snapshot, &player, &row, right.as_deref(), index, total);
-        push_player(&player, &row, &resolved, &snapshot.config);
+        if player.as_bedrock().is_some() {
+            push_bedrock(snapshot, &player, &row, &resolved);
+        } else {
+            push_lines(snapshot, &row, &resolved, total);
+            push_sideboard(snapshot, &player, &row, right.as_deref(), index, total);
+            push_player(&player, &row, &resolved, &snapshot.config);
+        }
         // Last, because this consumes the handle.
         push_bar_membership(snapshot, &row.world, player).await;
     }
@@ -223,6 +230,44 @@ fn push_lines(snapshot: &Snapshot, row: &Row, resolved: &[String], players: usiz
     });
 }
 
+fn push_bedrock(snapshot: &Snapshot, player: &Player, row: &Row, resolved: &[String]) {
+    let cfg = &snapshot.config.scoreboard;
+    if !cfg.applies_in(&row.world) {
+        crate::bedrock::clear(player);
+        return;
+    }
+    let mut lines = Vec::new();
+    for (index, slots) in row.lines.iter().enumerate() {
+        let Some(raw) = cfg.lines.get(index) else {
+            continue;
+        };
+        let line = board::parse_line(raw);
+        let text = at(resolved, slots[0]);
+        let right = at(resolved, slots[1]);
+        if board::line_is_visible(&line, &text, &right) {
+            let rendered = if right.is_empty() {
+                text
+            } else if text.is_empty() {
+                right
+            } else {
+                format!("{text} {right}")
+            };
+            lines.push((
+                index,
+                rendered,
+                board::line_score(&line, index, row.lines.len() + 1),
+            ));
+        }
+    }
+    if let Some(slot) = row.sidebar {
+        let right = at(resolved, slot);
+        if !right.trim().is_empty() {
+            lines.push((row.lines.len(), format!("{} {}", row.name, right), 1));
+        }
+    }
+    crate::bedrock::render(player, &at(resolved, row.title), lines);
+}
+
 /// Resolves locally, batches through PIE, then pushes, for one player.
 ///
 /// Used by the join event, so somebody who has just connected is not looking at a
@@ -249,6 +294,7 @@ pub async fn apply_player(server: &Server, snapshot: &Snapshot, player: &Player)
     // The joining player's own copy of the fixed lines, so their sidebar is right
     // now rather than on the next refresh.
     let lines = line_slots(snapshot, &mut batcher, &view, &name);
+    let title = batcher.add(&name, local_line(&view, &snapshot.config.scoreboard.title));
 
     push_bar_title(snapshot, server).await;
 
@@ -259,9 +305,14 @@ pub async fn apply_player(server: &Server, snapshot: &Snapshot, player: &Player)
         group,
         slots,
         sidebar,
+        title,
         lines,
     };
 
+    if player.as_bedrock().is_some() {
+        push_bedrock(snapshot, player, &row, &resolved);
+        return;
+    }
     let right = sidebar.map(|slot| at(&resolved, slot));
     push_lines(snapshot, &row, &resolved, 1);
     push_sideboard(
@@ -476,6 +527,7 @@ pub async fn drop_stale_bar_member(server: &Server, player: &Player) {
 /// it behind would show the next player to use that name a sidebar that is one
 /// refresh out of date.
 pub fn clear_player(snapshot: &Snapshot, player: &Player) {
+    crate::bedrock::clear(player);
     let name = player.get_name();
     if snapshot.owns_player(&name) {
         state::with_scoreboard(&name, |board| board::clear_row(board, &name));
