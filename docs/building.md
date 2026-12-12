@@ -10,5 +10,5 @@ cargo test --locked --offline
 cargo build --locked --offline --release --target wasm32-wasip3
 ```
 
-Install `target/wasm32-wasip3/release/pumpkin_tab.wasm` on a Pumpkin runtime
-that supports WASIp3 and matches the pinned plugin WIT.
+Install `target/wasm32-wasip3/release/pumpkin_tab.wasm` on Pumpkin 0.3.0.
+The manifest pins the plugin API 0.2 SDK to that server release.

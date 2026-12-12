@@ -12,12 +12,12 @@ authors.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+async-lock = "3"
 # The library, never `pumpkin-pie-plugin`. Every Pumpkin plugin exports a symbol
 # called `init-plugin`, so linking two crates that export one is a
 # duplicate-symbol error.
-pumpkin-pie = { git = "https://github.com/Rennex07/PumpkinPIE", tag = "v0.2.2" }
-# Resolved from crates.io, pumpkin-plugin-api 0.2.1+26.3-26.51 published 2026-10-25
-pumpkin-plugin-api = "=0.2.1+26.3-26.51"
+pumpkin-pie = { git = "https://github.com/Rennex07/PumpkinPIE", rev = "ad93afc2976edc163fcc84a75648d3ee7a93ff4e" }
+pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "6f6321a824462476d958f854b29c11bf005e6993" }
 serde.workspace = true
 serde_norway.workspace = true
 tracing.workspace = true

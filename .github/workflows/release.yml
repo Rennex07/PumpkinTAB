@@ -17,9 +17,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # The same WIT_TREE as ci.yml, and it has to agree. See the comments there
-  # for why the version string is not enough and what the tree hash is.
-  WIT_TREE: 5aeec84177a489e920a22532e5aff2b5f9279c1b
+  WIT_TREE: 41421d83fdd0ca4de91eac0672f0cb1e9eb460be
 
 jobs:
   release:
@@ -28,19 +26,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The compatibility check, made explicit. The crate is resolved from
-      # crates.io, so this is what the build actually resolves.
-      - name: Verify the plugin WIT matches the pinned tree
-        id: wit
-        shell: pwsh
-        run: tools/check-wit.ps1
-
       - name: Install Rust and the wasm32-wasip3 target
         run: rustup show
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: PumpkinTAB -> target
+
+      - run: cargo fetch --locked
+      - name: Verify the plugin WIT matches the pinned tree
+        shell: pwsh
+        run: tools/check-wit.ps1
 
       - name: Test
         run: cargo test --locked
@@ -71,61 +67,7 @@ jobs:
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           files: target/wasm32-wasip3/release/pumpkin_tab.wasm
-          body: |
-            Rebuilt for wasm32-wasip3.
-
-            Download `pumpkin_tab.wasm` and drop it into your server's
-            `plugins` directory, next to `pumpkin_pie_plugin.wasm` and
-            `pumpkin_perm.wasm` if you use them.
-
-            Built against `pumpkin-plugin-api` `${{ steps.wit.outputs.api }}` from
-            crates.io, plugin WIT `${{ steps.wit.outputs.wit }}`.
-
-            ## On first start, approve the data folder
-
-            PumpkinTAB needs `fs.read.data` and `fs.write.data` for its own
-            `plugins/data/PumpkinTAB` folder. Pumpkin asks for these interactively
-            the first time, and **skips the plugin** if it cannot ask. On a
-            headless server, or any server whose stdin is redirected, pre-approve
-            them in `pumpkin.toml`:
-
-            ```toml
-            [plugins.overrides.PumpkinTAB]
-            allowed_permissions = ["fs.read.data", "fs.write.data"]
-            ```
-
-            ## The tab list is a Java client feature
-
-            The header, the footer, the per-player names, the sort order and the
-            latency bars are Java packets on this Pumpkin build, and a Bedrock
-            client receives none of them. That is the host, not this plugin, and
-            it is vanilla behaviour: the sidebar is built on the world
-            scoreboard, which is also Java-only. Expect the bossbar to work and
-            the tab list not to, on a Bedrock client.
-
-            ## Groups come from a permission plugin, not from here
-
-            `groups:` is a list of names, highest first, and the position *is*
-            the sort order. Membership for a group named `admin` is decided by
-            asking the permission manager about the node PumpkinPerm's
-            `PumpkinPerm:group.admin`. That string is the entire interface:
-            PumpkinPerm grants the node, PumpkinTAB asks about it, and neither
-            plugin calls the other. Point it at any other permission plugin, or
-            at nodes you manage yourself, and PumpkinTAB is unchanged.
-
-            **A mismatch here is silent.** If the names disagree - including by
-            so much as letter case - no player ever matches a group and everyone
-            falls back to `default`, with nothing in the log to say so. Run
-            `/tab groups`; it prints the node each group resolves through.
-
-            ## Compatibility is not by version number
-
-            Pumpkin kept the `0.2.0+26.3-26.51` version string while changing its
-            plugin WIT, so a server and this component can both claim the same
-            version and still disagree. A mismatch shows as
-            `type-checking export func 'handle-event'` and nothing else. If you
-            see that, you are on a server built from a different Pumpkin commit
-            than the one above.
+          body: Updated for Pumpkin 0.3.0.
           fail_on_unmatched_files: true
 
       # The Market listing, updated from the same file that just became the
@@ -145,5 +87,4 @@ jobs:
           wasm-file: target/wasm32-wasip3/release/pumpkin_tab.wasm
           api-token: ${{ secrets.MARKET_API_TOKEN }}
           track: stable
-          release-notes: |
-            Rebuilt for wasm32-wasip3.
+          release-notes: Updated for Pumpkin 0.3.0.

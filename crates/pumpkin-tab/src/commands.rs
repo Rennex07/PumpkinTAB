@@ -81,13 +81,14 @@ fn soft_error(sender: &CommandSender, message: impl Into<String>) -> Result<i32,
 struct Reload;
 
 impl CommandHandler for Reload {
-    fn handle(
+    async fn handle(
         &self,
         sender: CommandSender,
         server: Server,
         _args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
-        let Some((clean, problems)) = crate::reload() else {
+        let _update = state::UPDATE.lock().await;
+        let Some((clean, problems)) = crate::reload().await else {
             return soft_error(&sender, "PumpkinTAB has no state to reload.");
         };
         if !clean {
@@ -108,7 +109,7 @@ impl CommandHandler for Reload {
             Some(snapshot) => snapshot,
             None => return soft_error(&sender, "PumpkinTAB has no state after reloading."),
         };
-        crate::ensure_assets(&snapshot, &server);
+        crate::ensure_assets(&snapshot, &server).await;
         let snapshot = match state::snapshot() {
             Some(snapshot) => snapshot,
             None => return soft_error(&sender, "PumpkinTAB has no state after reloading."),
@@ -116,7 +117,7 @@ impl CommandHandler for Reload {
         // `reload` has already re-armed the loop at the new interval, so this is
         // only so the admin sees the edit on their own client without waiting out
         // a tick. Everything from here on is the loop's job.
-        tab::refresh_all(&server, &snapshot);
+        tab::refresh_all(&server, &snapshot).await;
 
         let warnings = snapshot.config.problems();
         let mut message = format!(
@@ -137,7 +138,7 @@ impl CommandHandler for Reload {
 struct Groups;
 
 impl CommandHandler for Groups {
-    fn handle(
+    async fn handle(
         &self,
         sender: CommandSender,
         _server: Server,
@@ -195,7 +196,7 @@ impl CommandHandler for Groups {
 struct Placeholders;
 
 impl CommandHandler for Placeholders {
-    fn handle(
+    async fn handle(
         &self,
         sender: CommandSender,
         _server: Server,
@@ -247,7 +248,7 @@ impl CommandHandler for Placeholders {
 struct Preview;
 
 impl CommandHandler for Preview {
-    fn handle(
+    async fn handle(
         &self,
         sender: CommandSender,
         server: Server,
@@ -269,13 +270,15 @@ impl CommandHandler for Preview {
             }
         };
 
-        let view = View {
+        let mut view = View {
             config: &snapshot.config,
             clock: Clock::start(),
             server: Some(&server),
             player: None,
             group: None,
+            permissions: Default::default(),
         };
+        view.read_permissions().await;
         let rendered = render::render_locally(&view, &template);
         let legacy = text::to_legacy(&rendered);
         let left = render::count_placeholders(&rendered);
@@ -302,7 +305,7 @@ impl CommandHandler for Preview {
 struct Check;
 
 impl CommandHandler for Check {
-    fn handle(
+    async fn handle(
         &self,
         sender: CommandSender,
         server: Server,
@@ -333,12 +336,13 @@ impl CommandHandler for Check {
             return soft_error(&sender, "PumpkinTAB has no state.");
         };
         let world = handle.get_world().get_name();
-        let view = View {
+        let mut view = View {
             config: &snapshot.config,
             clock: snapshot.clock,
             server: Some(&server),
             player: Some(&handle),
             group: None,
+            permissions: Default::default(),
         };
 
         let mut message = format!("{name} is shown as '{group}'");
@@ -358,6 +362,7 @@ impl CommandHandler for Check {
             "\ntab name here: {}",
             yes_no(snapshot.config.tab_list.applies_in(&world))
         ));
+        view.read_permissions().await;
         let rendered = render::render_locally(&view, &snapshot.config.tab_list.format);
         message.push_str(&format!(
             "\ntab name renders as: {}",

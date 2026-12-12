@@ -259,9 +259,29 @@ pub struct View<'a> {
     /// because the name is all a placeholder can ask for and holding the
     /// resolution would tie every `View` to a borrow of the configuration.
     pub group: Option<&'a str>,
+    /// Permission checks collected once for this viewer before rendering.
+    pub permissions: std::collections::BTreeMap<String, bool>,
 }
 
 impl View<'_> {
+    pub async fn read_permissions(&mut self) {
+        let Some(player) = self.player else { return };
+        let nodes: std::collections::BTreeSet<_> = self
+            .config
+            .conditions
+            .values()
+            .flat_map(|condition| &condition.conditions)
+            .filter_map(|expression| match expression.compile() {
+                Some(Compiled::Permission { node, .. }) => Some(node),
+                _ => None,
+            })
+            .collect();
+        for node in nodes {
+            let held = player.has_permission(node.clone()).await;
+            self.permissions.insert(node, held);
+        }
+    }
+
     /// Resolves one placeholder name, or [`None`] to leave it as written.
     pub fn resolve(&self, name: &str) -> Option<String> {
         self.resolve_in(name, &Path::default())
@@ -775,7 +795,9 @@ impl Expression {
     fn test_in(&self, view: &View<'_>, path: &Path<'_>) -> Option<bool> {
         let resolve = |side: &str| text::substitute(side, |name| view.resolve_in(name, path));
         match self.compile()? {
-            Compiled::Permission { node, held } => Some(view.player?.has_permission(&node) == held),
+            Compiled::Permission { node, held } => {
+                view.permissions.get(&node).map(|value| *value == held)
+            }
             Compiled::Compare {
                 operator,
                 left,
@@ -906,6 +928,7 @@ mod tests {
             server: None,
             player: None,
             group: None,
+            permissions: Default::default(),
         };
         assert_eq!(view.resolve("condition:self_cycle").as_deref(), Some("no"));
         assert_eq!(view.resolve("condition:a").as_deref(), Some("no"));
@@ -929,6 +952,7 @@ mod tests {
             server: None,
             player: None,
             group: None,
+            permissions: Default::default(),
         };
         assert_eq!(view.resolve("animation:frame").as_deref(), Some("works"));
         assert_eq!(view.resolve("condition:outer").as_deref(), Some("works"));

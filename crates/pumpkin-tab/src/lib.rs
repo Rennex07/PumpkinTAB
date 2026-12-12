@@ -92,15 +92,15 @@
 //! `pumpkin-plugin-api` WIT, and **the version number cannot be used to check**:
 //! Pumpkin kept `0.2.0+26.3-26.51` across a WIT change. A mismatch shows as
 //! `type-checking export func 'handle-event'` and nothing else. This build is
-//! pinned to Pumpkin `0.2.1+26.3-26.51`, commit
-//! `224f9f8144ca53a8d0800acb87607d714196e2a6`, plugin WIT
-//! `5aeec84177a489e920a22532e5aff2b5f9279c1b`.
+//! pinned to Pumpkin `0.3.0+26.4-26.70`, commit
+//! `6f6321a824462476d958f854b29c11bf005e6993`, plugin WIT
+//! `41421d83fdd0ca4de91eac0672f0cb1e9eb460be`.
 
 use std::{collections::BTreeSet, sync::OnceLock};
 
 use pumpkin_plugin_api::{
     Context, Plugin, PluginMetadata, Result, Server,
-    events::{EventData, EventPriority, PlayerJoinEvent, PlayerLeaveEvent},
+    events::{EventPriority, EventRef, PlayerJoinEvent, PlayerLeaveEvent},
     permission::PermissionDefault,
     player::Player,
 };
@@ -167,7 +167,7 @@ static DATA_FOLDER: OnceLock<String> = OnceLock::new();
 /// nothing is touched at all - not the configuration, not the sidebar handles,
 /// not the bar, and not the running loop, which keeps ticking on the old interval
 /// with the old configuration until a reload succeeds.
-pub fn reload() -> Option<(bool, Vec<String>)> {
+pub async fn reload() -> Option<(bool, Vec<String>)> {
     let folder = DATA_FOLDER.get()?.clone();
     let loaded = storage::load(&folder);
 
@@ -175,7 +175,7 @@ pub fn reload() -> Option<(bool, Vec<String>)> {
     // flatten every group and every animation, which is worse than not reloading.
     let Some(problem) = loaded.error else {
         let refresh = loaded.config.refresh_ticks();
-        state::install(loaded.config);
+        state::install(loaded.config).await;
         restart_refresh(refresh);
         return Some((true, Vec::new()));
     };
@@ -219,13 +219,13 @@ pub fn restart_refresh(ticks: u64) {
 /// Neither host handle can be rebuilt per refresh: `world.get-scoreboard` pushes a
 /// new resource-table entry on every call and nothing reuses one, and a bar is a
 /// thing a player can see. Both are created here, once, and then used in place.
-pub fn ensure_assets(snapshot: &state::Snapshot, server: &Server) {
-    ensure_bar(snapshot, server);
+pub async fn ensure_assets(snapshot: &state::Snapshot, server: &Server) {
+    ensure_bar(snapshot, server).await;
     ensure_scoreboard(snapshot, server);
 }
 
 /// The bar, created once and then kept.
-fn ensure_bar(snapshot: &state::Snapshot, server: &Server) {
+async fn ensure_bar(snapshot: &state::Snapshot, server: &Server) {
     if !snapshot.config.bossbar.enabled || state::has_bar() {
         return;
     }
@@ -236,8 +236,9 @@ fn ensure_bar(snapshot: &state::Snapshot, server: &Server) {
         server: Some(server),
         player: None,
         group: None,
+        permissions: Default::default(),
     };
-    match bossbar::create(&snapshot.config.bossbar, &view) {
+    match bossbar::create(&snapshot.config.bossbar, &view).await {
         Some(bar) => {
             state::set_bar(bar);
             info!("the bossbar is created; it appears as players join");
@@ -279,6 +280,7 @@ fn ensure_scoreboard(snapshot: &state::Snapshot, server: &Server) {
         server: Some(server),
         player: None,
         group: None,
+        permissions: Default::default(),
     };
     // Read before it is overwritten: the previous line count is what lets a reload
     // that shortened `lines:` remove the rows the old config left behind.
@@ -365,24 +367,27 @@ fn remove_sidebar(board: &pumpkin_plugin_api::scoreboard::Scoreboard) {
 /// `state.rs:177`, whose `add` is `resource_table.push` and nothing reuses one).
 /// Asking twice a refresh would double that once a second per player to
 /// re-derive a list `refresh_all` is already walking.
-fn tick(server: Server) {
+async fn tick(server: Server) {
+    let Some(_update) = state::UPDATE.try_lock() else {
+        return;
+    };
     let Some(snapshot) = state::snapshot() else {
         return;
     };
-    ensure_assets(&snapshot, &server);
+    ensure_assets(&snapshot, &server).await;
     if let Some(snapshot) = state::snapshot() {
-        tab::refresh_all(&server, &snapshot);
+        tab::refresh_all(&server, &snapshot).await;
     }
 }
 
 /// One player's refresh, immediately rather than on the next tick.
-fn apply(server: &Server, player: &Player) {
+async fn apply(server: &Server, player: &Player) {
     let Some(snapshot) = state::snapshot() else {
         return;
     };
-    ensure_assets(&snapshot, server);
+    ensure_assets(&snapshot, server).await;
     if let Some(snapshot) = state::snapshot() {
-        tab::apply_player(server, &snapshot, player);
+        tab::apply_player(server, &snapshot, player).await;
     }
 }
 
@@ -419,7 +424,7 @@ impl Plugin for PumpkinTAB {
         }
     }
 
-    fn on_load(&self, context: Context) -> Result<()> {
+    async fn on_load(&self, context: Context) -> Result<()> {
         let folder = context.get_data_folder();
         // `set` rather than `get_or_init`: on_load runs once, and a second
         // `get_or_init` would be silently wrong if it ever did not.
@@ -447,7 +452,7 @@ impl Plugin for PumpkinTAB {
         let group_count = loaded.config.groups_by_order().len();
         let animation_count = loaded.config.animations.len();
         let refresh = loaded.config.refresh_ticks();
-        state::install(loaded.config);
+        state::install(loaded.config).await;
 
         // Just the command node. Groups are *not* registered here: the node that
         // names a group belongs to the permission plugin that owns it
@@ -457,20 +462,14 @@ impl Plugin for PumpkinTAB {
 
         // `USE` already contains a colon, so the host does not prefix it again.
         // It would otherwise become `PumpkinTAB:PumpkinTAB:use` and never resolve.
-        context.register_command(commands::command(), USE);
+        context
+            .register_command(commands::command(), USE.to_owned())
+            .await;
 
         // Join is blocking so the tab list is right before the player sees it;
         // leave is not, because nothing needs to be in place afterwards.
-        context.register_event_handler::<PlayerJoinEvent, _>(
-            OnJoin,
-            EventPriority::Normal,
-            true,
-        )?;
-        context.register_event_handler::<PlayerLeaveEvent, _>(
-            OnLeave,
-            EventPriority::Low,
-            false,
-        )?;
+        context.register_event_handler::<PlayerJoinEvent, _>(OnJoin, EventPriority::Normal, true);
+        context.register_event_handler::<PlayerLeaveEvent, _>(OnLeave, EventPriority::Low, false);
 
         // The refresh loop. Twenty ticks is one second and is the floor the config
         // can ask for; every setter here broadcasts to the world, so a faster
@@ -487,11 +486,12 @@ impl Plugin for PumpkinTAB {
         Ok(())
     }
 
-    fn on_unload(&self, _context: Context) -> Result<()> {
+    async fn on_unload(&self, _context: Context) -> Result<()> {
         // Cancels the refresh and empties the bar. Deliberately does not message
         // PumpkinPIE: plugins unload in load order, so the provider's store is
         // already gone and messaging it traps the guest.
-        state::unload();
+        let _update = state::UPDATE.lock().await;
+        state::unload().await;
         info!("{PLUGIN} unloaded");
         Ok(())
     }
@@ -561,14 +561,11 @@ fn operator_default() -> PermissionDefault {
 struct OnJoin;
 
 impl pumpkin_plugin_api::EventHandler<PlayerJoinEvent> for OnJoin {
-    fn handle(
-        &self,
-        server: Server,
-        event: EventData<PlayerJoinEvent>,
-    ) -> EventData<PlayerJoinEvent> {
-        tab::drop_stale_bar_member(&server, &event.player);
-        apply(&server, &event.player);
-        event
+    async fn handle(&self, server: Server, event: EventRef<'_, PlayerJoinEvent>) {
+        let Ok(event) = event.get() else { return };
+        let _update = state::UPDATE.lock().await;
+        tab::drop_stale_bar_member(&server, &event.player).await;
+        apply(&server, &event.player).await;
     }
 }
 
@@ -576,15 +573,12 @@ impl pumpkin_plugin_api::EventHandler<PlayerJoinEvent> for OnJoin {
 struct OnLeave;
 
 impl pumpkin_plugin_api::EventHandler<PlayerLeaveEvent> for OnLeave {
-    fn handle(
-        &self,
-        _server: Server,
-        event: EventData<PlayerLeaveEvent>,
-    ) -> EventData<PlayerLeaveEvent> {
+    async fn handle(&self, _server: Server, event: EventRef<'_, PlayerLeaveEvent>) {
+        let Ok(event) = event.get() else { return };
+        let _update = state::UPDATE.lock().await;
         if let Some(snapshot) = state::snapshot() {
             tab::clear_player(&snapshot, &event.player);
         }
-        event
     }
 }
 
@@ -638,7 +632,12 @@ mod tests {
         // reload" instead of reading a folder that was never opened. Reachable
         // from a test because the `OnceLock` is still empty here and the early
         // return happens before any host call.
-        assert_eq!(crate::reload(), None);
+        let mut reload = std::pin::pin!(crate::reload());
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert_eq!(
+            std::future::Future::poll(reload.as_mut(), &mut context),
+            std::task::Poll::Ready(None)
+        );
     }
 
     /// Deliberately absent: a test that calls [`restart_refresh`] itself.

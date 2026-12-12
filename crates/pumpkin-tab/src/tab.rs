@@ -83,7 +83,7 @@ struct Row {
 }
 
 /// Resolves locally, batches through PIE, then pushes, for everybody.
-pub fn refresh_all(server: &Server, snapshot: &Snapshot) {
+pub async fn refresh_all(server: &Server, snapshot: &Snapshot) {
     let players = server.get_all_players();
     let mut batcher = pie::Batcher::new();
 
@@ -99,7 +99,7 @@ pub fn refresh_all(server: &Server, snapshot: &Snapshot) {
         let name = player.get_name();
         let world = player.get_world().get_name();
         let group = groups::resolve(&snapshot.config, player).name.to_string();
-        let view = view_for(snapshot, player, server);
+        let view = view_for(snapshot, player, server).await;
 
         let slots = [
             batcher.add(
@@ -131,9 +131,9 @@ pub fn refresh_all(server: &Server, snapshot: &Snapshot) {
     // throttled, so this is at most one `std::fs` call every thirty seconds.
     // The bar's title is one string for everybody, so it is pushed once, before
     // the per-player work consumes the handles it needs.
-    push_bar_title(snapshot, server);
+    push_bar_title(snapshot, server).await;
 
-    let resolved = batcher.resolve();
+    let resolved = batcher.resolve().await;
     let total = rows.len();
 
     // Zipped rather than indexed, so each `Player` is borrowed for the tab list
@@ -146,7 +146,7 @@ pub fn refresh_all(server: &Server, snapshot: &Snapshot) {
         push_sideboard(snapshot, &player, &row, right.as_deref(), index, total);
         push_player(&player, &row, &resolved, &snapshot.config);
         // Last, because this consumes the handle.
-        push_bar_membership(snapshot, &row.world, player);
+        push_bar_membership(snapshot, &row.world, player).await;
     }
 }
 
@@ -227,11 +227,11 @@ fn push_lines(snapshot: &Snapshot, row: &Row, resolved: &[String], players: usiz
 ///
 /// Used by the join event, so somebody who has just connected is not looking at a
 /// default tab list until the next tick.
-pub fn apply_player(server: &Server, snapshot: &Snapshot, player: &Player) {
+pub async fn apply_player(server: &Server, snapshot: &Snapshot, player: &Player) {
     let name = player.get_name();
     let world = player.get_world().get_name();
     let group = groups::resolve(&snapshot.config, player).name.to_string();
-    let view = view_for(snapshot, player, server);
+    let view = view_for(snapshot, player, server).await;
 
     let mut batcher = pie::Batcher::new();
     let slots = [
@@ -250,9 +250,9 @@ pub fn apply_player(server: &Server, snapshot: &Snapshot, player: &Player) {
     // now rather than on the next refresh.
     let lines = line_slots(snapshot, &mut batcher, &view, &name);
 
-    push_bar_title(snapshot, server);
+    push_bar_title(snapshot, server).await;
 
-    let resolved = batcher.resolve();
+    let resolved = batcher.resolve().await;
     let row = Row {
         name,
         world,
@@ -310,15 +310,18 @@ fn sidebar_slot(
 }
 
 /// The [`View`] one player's templates are resolved against.
-fn view_for<'a>(snapshot: &'a Snapshot, player: &'a Player, server: &'a Server) -> View<'a> {
+async fn view_for<'a>(snapshot: &'a Snapshot, player: &'a Player, server: &'a Server) -> View<'a> {
     let group_name = groups::resolve(&snapshot.config, player).name;
-    View {
+    let mut view = View {
         config: &snapshot.config,
         clock: snapshot.clock,
         server: Some(server),
         player: Some(player),
         group: Some(group_name),
-    }
+        permissions: Default::default(),
+    };
+    view.read_permissions().await;
+    view
 }
 
 /// A [`View`] with no player, for server-wide text such as the bar's title.
@@ -329,6 +332,7 @@ fn shared_view<'a>(snapshot: &'a Snapshot, server: &'a Server) -> View<'a> {
         server: Some(server),
         player: None,
         group: None,
+        permissions: Default::default(),
     }
 }
 
@@ -451,14 +455,18 @@ fn push_sideboard(
 /// again. Taking them off here lets the next refresh add them as new, which is
 /// what sends the bar. `remove-player` takes the player by value, so it gets a
 /// handle of its own.
-pub fn drop_stale_bar_member(server: &Server, player: &Player) {
+pub async fn drop_stale_bar_member(server: &Server, player: &Player) {
     let name = player.get_name();
-    state::with_bar(|bar| {
-        let listed = bar.get_players().iter().any(|seen| seen.get_name() == name);
+    if let Some(bar) = state::bar() {
+        let listed = bar
+            .get_players()
+            .await
+            .iter()
+            .any(|seen| seen.get_name() == name);
         if listed && let Some(handle) = server.get_player_by_name(&name) {
-            bar.remove_player(handle);
+            bar.remove_player(handle).await;
         }
-    });
+    }
 }
 
 /// Takes a departing player's sidebar away.
@@ -476,34 +484,40 @@ pub fn clear_player(snapshot: &Snapshot, player: &Player) {
 }
 
 /// The bar's title and colour, pushed once per refresh.
-fn push_bar_title(snapshot: &Snapshot, server: &Server) {
+async fn push_bar_title(snapshot: &Snapshot, server: &Server) {
     if !snapshot.config.bossbar.enabled {
         return;
     }
     let view = shared_view(snapshot, server);
-    state::with_bar(|bar| bossbar::update(bar, &snapshot.config.bossbar, &view));
+    if let Some(bar) = state::bar() {
+        bossbar::update(&bar, &snapshot.config.bossbar, &view).await;
+    }
 }
 
 /// Bar membership for one player.
 ///
 /// `add-player` and `remove-player` take the player by value, so this consumes
 /// the handle and must be the last thing done with it.
-fn push_bar_membership(snapshot: &Snapshot, world: &str, player: Player) {
+async fn push_bar_membership(snapshot: &Snapshot, world: &str, player: Player) {
     if !snapshot.config.bossbar.enabled {
         return;
     }
     let wanted = snapshot.config.bossbar.applies_in(world);
     let name = player.get_name();
-    state::with_bar(|bar| {
+    if let Some(bar) = state::bar() {
         // Membership only. A player already in the bar is not re-added every
         // refresh, because the host keeps a list and re-adding would grow it.
-        let present = bar.get_players().iter().any(|seen| seen.get_name() == name);
+        let present = bar
+            .get_players()
+            .await
+            .iter()
+            .any(|seen| seen.get_name() == name);
         match (wanted, present) {
-            (true, false) => bar.add_player(player),
-            (false, true) => bar.remove_player(player),
+            (true, false) => bar.add_player(player).await,
+            (false, true) => bar.remove_player(player).await,
             _ => {}
         }
-    });
+    }
 }
 
 /// The text at `index`, or an empty string if the batch came back short.

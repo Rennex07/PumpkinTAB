@@ -124,7 +124,7 @@ impl Batcher {
     /// Whatever is still holding a placeholder afterwards is named by
     /// [`report_unresolved`], rate limited, and once for the whole batch rather
     /// than once per line.
-    pub fn resolve(&self) -> Vec<String> {
+    pub async fn resolve(&self) -> Vec<String> {
         if self.lines.is_empty() {
             return Vec::new();
         }
@@ -135,7 +135,7 @@ impl Batcher {
             .map(|line| (line.viewer.as_str(), line.text.as_str()))
             .collect();
 
-        let resolved: Vec<String> = match PieClient::new().set_placeholders_batch(&batch) {
+        let resolved: Vec<String> = match PieClient::new().set_placeholders_batch(&batch).await {
             Ok(results) => {
                 self.accept_results(results.into_iter().map(|result| result.text).collect())
             }
@@ -285,7 +285,11 @@ mod tests {
         assert_eq!(batcher.len(), 0);
         // Must not message the provider at all, or an idle server would still pay
         // for an IPC round trip every refresh.
-        assert_eq!(batcher.resolve(), Vec::<String>::new());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert_eq!(
+            std::pin::pin!(batcher.resolve()).poll(&mut cx),
+            std::task::Poll::Ready(Vec::<String>::new())
+        );
     }
 
     #[test]

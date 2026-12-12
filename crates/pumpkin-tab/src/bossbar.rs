@@ -78,7 +78,7 @@ pub fn title_component(resolved: &str) -> TextComponent {
 }
 
 /// Creates the bar described by `config`, or [`None`] if it is disabled.
-pub fn create(config: &BossBarConfig, view: &View<'_>) -> Option<BossBar> {
+pub async fn create(config: &BossBarConfig, view: &View<'_>) -> Option<BossBar> {
     if !config.enabled {
         return None;
     }
@@ -91,22 +91,22 @@ pub fn create(config: &BossBarConfig, view: &View<'_>) -> Option<BossBar> {
         BossBarColor::Pink,
         division(&config.division),
     );
-    bar.set_health(config.health);
+    bar.set_health(config.health).await;
     Some(bar)
 }
 
 /// Pushes the current title and colour onto an existing bar.
-pub fn update(bar: &BossBar, config: &BossBarConfig, view: &View<'_>) {
+pub async fn update(bar: &BossBar, config: &BossBarConfig, view: &View<'_>) {
     if !config.enabled {
         return;
     }
 
     let title = crate::render::render_locally(view, &config.title);
-    bar.set_title(title_component(&title));
+    bar.set_title(title_component(&title)).await;
 
     let resolved = crate::render::render_locally(view, &config.color);
     match colour(&resolved) {
-        Some(colour) => bar.set_color(colour),
+        Some(colour) => bar.set_color(colour).await,
         None => {
             // Once, not once a second: a bad colour template is a config mistake
             // and repeating it every refresh would bury everything else in the

@@ -60,7 +60,10 @@ static CONFIG: OnceLock<Mutex<Option<Arc<Config>>>> = OnceLock::new();
 /// The repeating refresh, so it can be cancelled.
 static REFRESH: Mutex<Refresh> = Mutex::new(Refresh::IDLE);
 /// The shared bossbar, taken out for the duration of each use.
-static BAR: Mutex<Option<BossBar>> = Mutex::new(None);
+static BAR: Mutex<Option<Arc<BossBar>>> = Mutex::new(None);
+
+// Serializes refreshes, join/leave handlers, and configuration replacement across host calls.
+pub static UPDATE: async_lock::Mutex<()> = async_lock::Mutex::new(());
 /// The sidebar's scoreboard per player, keyed by player name.
 ///
 /// Keyed by player rather than by world because each viewer gets their own
@@ -138,10 +141,12 @@ pub fn clock() -> Clock {
 /// every animation from frame zero.
 ///
 /// The refresh task is left alone on purpose; see the module header.
-pub fn install(config: Config) {
+pub async fn install(config: Config) {
     // Empty the old bar before dropping the handle, while it is still reachable.
-    with_bar(|bar| bar.remove_all());
-    *recover(BAR.lock()) = None;
+    let previous_bar = recover(BAR.lock()).take();
+    if let Some(bar) = previous_bar {
+        bar.remove_all().await;
+    }
 
     // Keep the handles on reload: their player-specific objectives still exist
     // and are needed both for updates and for disabling the sidebar.
@@ -249,7 +254,7 @@ pub fn take_refresh() -> Option<u32> {
 
 /// Installs the bar.
 pub fn set_bar(bar: BossBar) {
-    *recover(BAR.lock()) = Some(bar);
+    *recover(BAR.lock()) = Some(Arc::new(bar));
 }
 
 /// Whether a shared bossbar already exists.
@@ -317,15 +322,9 @@ pub fn set_teams(teams: BTreeSet<String>) {
     *recover(TEAMS.lock()) = teams;
 }
 
-/// Uses the bar, taking the handle out for the duration.
-///
-/// Returns [`None`] when there is no bar, which is the normal case: the feature is
-/// off by default, and a `/tab reload` with it still off leaves none behind.
-pub fn with_bar<R>(body: impl FnOnce(&BossBar) -> R) -> Option<R> {
-    let bar = recover(BAR.lock()).take()?;
-    let out = body(&bar);
-    *recover(BAR.lock()) = Some(bar);
-    Some(out)
+/// A shared handle for an async update, without holding the state lock.
+pub fn bar() -> Option<Arc<BossBar>> {
+    recover(BAR.lock()).clone()
 }
 
 /// Uses the sidebar handle for `world`, taking it out for the duration.
@@ -365,12 +364,14 @@ pub fn resolve_for(player: &Player) -> Option<(String, i32, Option<&'static str>
 /// The sidebar objective is deliberately left in place. It is a server-wide thing
 /// with a real name, and a `/tab reload` should not make every client's sidebar
 /// blink out for a moment; the objective is updated in place instead.
-pub fn unload() {
+pub async fn unload() {
     if let Some(task) = take_refresh() {
         cancel_task(task);
     }
-    with_bar(|bar| bar.remove_all());
-    *recover(BAR.lock()) = None;
+    let previous_bar = recover(BAR.lock()).take();
+    if let Some(bar) = previous_bar {
+        bar.remove_all().await;
+    }
 }
 
 #[cfg(test)]
@@ -408,16 +409,7 @@ mod tests {
     fn using_a_handle_that_is_not_there_is_not_an_error() {
         // The bar is off by default, and a `/tab reload` with it still off leaves
         // none behind. Both must be a plain `None`, not a panic.
-        assert!(with_bar(|bar| bar.remove_all()).is_none());
-    }
-
-    #[test]
-    fn a_handle_comes_back_after_use() {
-        // The take-and-restore is what makes the next refresh work at all; if it
-        // did not restore, the second call would find nothing.
-        let config = Config::default();
-        assert!(with_bar(|_| ()).is_none());
-        drop(config);
+        assert!(bar().is_none());
     }
 
     #[test]
